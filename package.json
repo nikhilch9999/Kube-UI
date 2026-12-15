@@ -1,0 +1,55 @@
+{
+  "name": "kube-ui",
+  "version": "0.4.0",
+  "description": "KubeTopology desktop Kubernetes explorer",
+  "author": "NC TechWork",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "check": "node --check main.cjs && node --check backend.cjs && node --check preload.cjs && node --check graph.js && node --check renderer.js",
+    "dist:mac": "electron-builder --mac --x64 --arm64 --publish never",
+    "dist:win": "electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.nctechwork.kubetopology",
+    "productName": "KubeTopology",
+    "files": [
+      "index.html",
+      "style.css",
+      "graph.js",
+      "renderer.js",
+      "main.cjs",
+      "backend.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "directories": {
+      "output": "dist"
+    }
+  }
+}
