@@ -1,5 +1,15 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),G=require('../graph.js');
 const items=G.demo();
+const object=(kind,name,spec={},status={})=>({kind,metadata:{name,namespace:'default',uid:kind+'/'+name},spec,status});
+test('container failures retain exact reason and evidence',()=>{const p=object('Pod','broken',{}, {containerStatuses:[{name:'api',state:{waiting:{reason:'CrashLoopBackOff',message:'back-off restarting'}}}]});assert.ok(G.diagnose([p]).some(f=>f.code==='CrashLoopBackOff'&&f.evidence.includes('back-off restarting')))});
+test('missing selector match requires complete pod inventory',()=>{const s=object('Service','api',{selector:{app:'missing'}});assert.ok(G.diagnose([s]).some(f=>f.code==='NoMatchingPods'));assert.ok(!G.diagnose([s],{errors:['pods: forbidden']}).some(f=>f.code==='NoMatchingPods'))});
+test('ExternalName and selectorless services do not get selector failures',()=>assert.equal(G.diagnose([object('Service','external',{type:'ExternalName'}),object('Service','manual')]).length,0));
+test('unready endpoint is reported without claiming network failure',()=>{const s=object('Service','api',{selector:{app:'api'}}),p=object('Pod','api');p.metadata.labels={app:'api'};const e=object('EndpointSlice','slice');e.metadata.labels={'kubernetes.io/service-name':'api'};e.endpoints=[{conditions:{ready:false}}];assert.ok(G.diagnose([s,p,e]).some(f=>f.code==='NoReadyEndpoints'))});
+test('stale controller conditions do not claim current failure',()=>{const d=object('Deployment','api',{}, {observedGeneration:1,conditions:[{type:'Available',status:'False',reason:'MinimumReplicasUnavailable'}]});d.metadata.generation=2;assert.equal(G.diagnose([d]).length,0)});
+test('Job failures without observedGeneration retain reported reasons',()=>{const job=object('Job','failed',{}, {conditions:[{type:'Failed',status:'True',reason:'BackoffLimitExceeded'}]});job.metadata.generation=1;assert.equal(G.diagnose([job])[0].code,'BackoffLimitExceeded')});
+test('Pending pods without detailed reasons do not invent a cause',()=>{const p=object('Pod','pending',{}, {phase:'Pending'});const finding=G.diagnose([p])[0];assert.equal(finding.code,'PodPending');assert.match(finding.evidence,/no more specific/)});
+test('isolated failures remain visible without inventory opt-in',()=>{const p=object('Pod','failed',{}, {conditions:[{type:'PodScheduled',status:'False',reason:'Unschedulable'}]});assert.equal(G.view([p]).visible,1)});
+test('missing ingress backend is only reported with complete service inventory',()=>{const ingress=object('Ingress','entry',{defaultBackend:{service:{name:'absent'}}});assert.ok(G.diagnose([ingress]).some(f=>f.code==='MissingBackendService'));assert.equal(G.diagnose([ingress],{errors:['services: forbidden']}).length,0)});
 test('connected-only excludes isolated service',()=>assert.equal(G.view(items).hidden,1));
 test('pod and worker groups preserve counts',()=>{const v=G.view(items);assert.ok(v.nodes.some(n=>n.members.length===24));assert.ok(v.nodes.some(n=>n.members.length===16))});
 test('no speculative service links',()=>assert.ok(!G.relationships(items).some(e=>e.from.includes('unused-service'))));

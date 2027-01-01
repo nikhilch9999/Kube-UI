@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-kube-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: kube-ui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/name: kube-ui
+    spec:
+      serviceAccountName: {{ .Release.Name }}-kube-ui
+      automountServiceAccountToken: {{ not (empty .Values.kubeconfig.existingSecret) | ternary false true }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kube-ui
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: KUBE_UI_IN_CLUSTER
+              value: {{ empty .Values.kubeconfig.existingSecret | quote }}
+            - name: KUBE_UI_ALLOW_EDIT
+              value: {{ .Values.editing.enabled | quote }}
+            {{- if .Values.kubeconfig.existingSecret }}
+            - name: KUBE_UI_KUBECONFIG
+              value: /etc/kube-ui/config
+            {{- end }}
+            - name: KUBE_UI_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "auth.existingSecret is required (keys: username, password)" .Values.auth.existingSecret | quote }}
+                  key: username
+            - name: KUBE_UI_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.existingSecret | quote }}
+                  key: password
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.kubeconfig.existingSecret }}
+            - name: kubeconfig
+              mountPath: /etc/kube-ui
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        {{- if .Values.kubeconfig.existingSecret }}
+        - name: kubeconfig
+          secret:
+            secretName: {{ .Values.kubeconfig.existingSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-kube-ui
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: kube-ui
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http

@@ -33,10 +33,10 @@ const KubeGraph = (function graphLibrary(){
       if(['RoleBinding','ClusterRoleBinding'].includes(o.kind)){const r=o.roleRef;if(r)add(o,get(r.kind,r.name,r.kind==='Role'?space:''),'references');for(const s of o.subjects||[])if(s.kind==='ServiceAccount')add(o,get('ServiceAccount',s.name,s.namespace||space),'references')}
     }return edges;
   }
-  function view(items,{namespace='',query='',inventory=false,group=true}={}){
+  function view(items,{namespace='',query='',inventory=false,group=true,errors=[]}={}){
     const scoped=items.filter(o=>!namespace||!ns(o)||ns(o)===namespace), allowed=new Set(scoped.map(uid)), q=query.toLowerCase().trim(), matches=new Set(scoped.filter(o=>!q||[name(o),ns(o),o.kind].join(' ').toLowerCase().includes(q)).map(uid));
     const edges=relationships(items).filter(e=>allowed.has(e.from)&&allowed.has(e.to)&&(!q||matches.has(e.from)||matches.has(e.to)));
-    const connected=new Set(edges.flatMap(e=>[e.from,e.to])), visible=scoped.filter(o=>connected.has(uid(o))||(inventory&&matches.has(uid(o))));
+    const connected=new Set(edges.flatMap(e=>[e.from,e.to])), issues=new Set(diagnose(items,{errors}).map(f=>f.resource)), visible=scoped.filter(o=>connected.has(uid(o))||((inventory||issues.has(uid(o)))&&matches.has(uid(o))));
     const buckets=new Map(), remap=new Map(), nodes=[];
     for(const o of visible){
       const owner=o.metadata?.ownerReferences?.find(x=>x.controller&&x.uid);
@@ -47,6 +47,45 @@ const KubeGraph = (function graphLibrary(){
     for(const [key,members] of buckets){const o=members[0], id=members.length>1?key:uid(o);const label=members.length===1?name(o):o.kind==='Node'?(control(o)?'Control-plane nodes':pool(o)):component(o)||o.metadata.ownerReferences.find(x=>x.controller)?.name||name(o);nodes.push({id,members,label,lane:lane(o)});for(const m of members)remap.set(uid(m),id)}
     const unique=new Map();for(const e of edges){const from=remap.get(e.from)||e.from,to=remap.get(e.to)||e.to;if(from===to)continue;const k=[from,to,e.type].join('|');const old=unique.get(k);unique.set(k,{from,to,type:e.type,count:(old?.count||0)+1})}
     return {nodes,edges:[...unique.values()],visible:visible.length,hidden:scoped.length-visible.length};
+  }
+  function diagnose(items,{errors=[]}={}){
+    const findings=[], available=r=>!errors.some(e=>e.startsWith(r+':'));
+    const add=(o,code,evidence,check)=>findings.push({resource:uid(o),code,evidence,check});
+    for(const o of items){
+      const s=o.status||{};
+      if(o.kind==='Pod'){
+        for(const c of [...(s.initContainerStatuses||[]),...(s.containerStatuses||[])]){
+          const state=c.state?.waiting||c.state?.terminated;
+          if(state?.reason&&state.reason!=='Completed')add(o,state.reason,c.name+': '+(state.message||state.reason),'Inspect container logs, events, image configuration and resource limits.');
+        }
+        for(const c of s.conditions||[])if(c.status==='False'&&['PodScheduled','Initialized','Ready'].includes(c.type))add(o,c.reason||c.type,c.message||c.type+' is False','Inspect pod events and the affected container or scheduling constraints.');
+        if(s.phase==='Pending'&&!findings.some(f=>f.resource===uid(o)))add(o,'PodPending','Pod phase is Pending; this snapshot contains no more specific failure reason.','Inspect pod events, scheduling, image pulls and volume attachments.');
+      }
+      if(o.kind==='Node')for(const c of s.conditions||[])if((c.type==='Ready'&&c.status!=='True')||(['MemoryPressure','DiskPressure','PIDPressure'].includes(c.type)&&c.status==='True'))add(o,c.reason||c.type,c.message||c.type+': '+c.status,'Inspect node conditions, capacity and kubelet events.');
+      if(['Deployment','StatefulSet','DaemonSet','Job','Gateway','HTTPRoute'].includes(o.kind)){
+        const conditions=[...(s.conditions||[]),...(s.parents||[]).flatMap(p=>p.conditions||[])];
+        for(const c of conditions){
+          const observed=c.observedGeneration??s.observedGeneration;if(observed!==undefined&&observed<(o.metadata?.generation||0))continue;
+          if((['Available','Accepted','ResolvedRefs','Programmed'].includes(c.type)&&c.status==='False')||(c.type==='Progressing'&&c.status==='False')||(c.type==='Failed'&&c.status==='True'))add(o,c.reason||c.type,c.message||c.type+': '+c.status,'Inspect this resource’s status and related events; resolve the reported condition.');
+        }
+      }
+      if(o.kind==='Ingress'&&available('services')){
+        const refs=[o.spec?.defaultBackend,...(o.spec?.rules||[]).flatMap(r=>(r.http?.paths||[]).map(p=>p.backend))];
+        for(const b of refs)if(b?.service?.name&&!items.some(p=>p.kind==='Service'&&ns(p)===ns(o)&&name(p)===b.service.name))add(o,'MissingBackendService','Configured backend Service '+b.service.name+' was not found in '+ns(o),'Correct the backend name or create the intended Service.');
+      }
+      if(o.kind==='PersistentVolumeClaim'&&s.phase==='Pending')add(o,'VolumePending','PersistentVolumeClaim is Pending','Check StorageClass, provisioner events, requested capacity and access modes.');
+      if(o.kind==='Service'&&o.spec?.type!=='ExternalName'&&Object.keys(o.spec?.selector||{}).length){
+        const pods=items.filter(p=>p.kind==='Pod'&&ns(p)===ns(o)&&Object.entries(o.spec.selector).every(([k,v])=>p.metadata?.labels?.[k]===v));
+        if(available('pods')&&!pods.length)add(o,'NoMatchingPods','No discovered pod matches '+JSON.stringify(o.spec.selector),'Compare the Service selector with pod labels and check whether its workload is intentionally scaled to zero.');
+        const slices=items.filter(e=>e.kind==='EndpointSlice'&&ns(e)===ns(o)&&e.metadata?.labels?.['kubernetes.io/service-name']===name(o));
+        if(available('endpointslices.discovery.k8s.io')&&pods.length&&!slices.some(e=>(e.endpoints||[]).some(p=>p.conditions?.ready!==false)))add(o,'NoReadyEndpoints','No ready backend endpoint in the current EndpointSlice snapshot','Inspect pod readiness and EndpointSlice reconciliation. This does not prove a network failure.');
+      }
+      if(o.kind==='Event'&&o.type==='Warning'){
+        const target=items.find(p=>uid(p)===o.involvedObject?.uid);
+        if(target)add(target,o.reason||'WarningEvent',(o.message||'Warning event')+' (historical event; may be resolved)','Compare the event timestamp with current status before taking action.');
+      }
+    }
+    return findings;
   }
   function demo(){
     const make=(kind,n,space='',spec={},extra={})=>({apiVersion:'v1',kind,metadata:{name:n,namespace:space||undefined,uid:kind+'/'+space+'/'+n},spec,...extra});
@@ -59,6 +98,6 @@ const KubeGraph = (function graphLibrary(){
     for(let i=0;i<24;i++){const p=make('Pod','frontend-7df-'+String(i+1).padStart(2,'0'),'default',{nodeName:'worker-'+String(i%16+1).padStart(2,'0'),volumes:[{configMap:{name:name(cm)}}]},{status:i===23?{phase:'Pending'}:ok});p.metadata.ownerReferences=[{kind:r.kind,name:name(r),uid:uid(r),controller:true}];items.push(p);slice.endpoints.push({targetRef:{kind:'Pod',name:name(p),namespace:ns(p),uid:uid(p)},conditions:{ready:i!==23}})}
     return items;
   }
-  return {name,ns,uid,control,component,pool,ready,lanes,lane,relationships,view,demo};
+  return {name,ns,uid,control,component,pool,ready,lanes,lane,relationships,view,diagnose,demo};
 })();
 if(typeof module!=='undefined')module.exports=KubeGraph;
