@@ -24,3 +24,15 @@ jobs:
       - run: helm lint charts/kube-ui --set auth.existingSecret=test-auth
       - run: helm template test charts/kube-ui --set auth.existingSecret=test-auth --set editing.enabled=true --set ingress.enabled=true --set ingress.host=topology.example.com --set ingress.tlsSecretName=test-tls
       - run: docker build -t kube-ui:ci .
+      - name: Smoke test container startup and authentication
+        run: |
+          export KUBE_UI_PASSWORD="$(openssl rand -hex 24)"
+          docker run --rm --entrypoint kubectl kube-ui:ci version --client=true
+          docker run --detach --rm --name kube-ui-smoke --read-only \
+            --tmpfs /tmp:rw,nosuid,size=128m \
+            --publish 127.0.0.1:8080:8080 \
+            --env KUBE_UI_USERNAME=ci --env KUBE_UI_PASSWORD kube-ui:ci
+          trap 'docker stop kube-ui-smoke' EXIT
+          curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/)" = 401
+          node -e 'fetch("http://127.0.0.1:8080/",{headers:{Authorization:"Basic "+Buffer.from("ci:"+process.env.KUBE_UI_PASSWORD).toString("base64")}}).then(async response=>{if(response.status!==200||!(await response.text()).includes("web-bridge.js"))throw Error("Authenticated UI unavailable")}).catch(error=>{console.error(error.message);process.exitCode=1})'

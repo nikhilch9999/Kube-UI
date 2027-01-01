@@ -118,7 +118,7 @@ docker build -t kube-ui:0.5.0 .
 
 Automated tests cover topology/diagnostic rules, authentication, redaction/preservation, editing opt-in, cross-origin write rejection, and manifest identity/staleness validation. These do not replace a disposable-cluster test of real RBAC, dry-run, edit conflicts, connectivity, and TLS. Container and live-cluster verification must be performed in an environment with Docker and a selected test cluster. A browser smoke test against a mock backend exercised context connection, YAML viewing, edit opt-in, validation feedback, and the Apply confirmation dialog. macOS Intel and Apple Silicon unsigned installers were built locally; Windows builds run in CI.
 
-At implementation time, `npm audit --omit=dev` reported no vulnerabilities, while the desktop build-tool dependency chain reported 8 advisories (7 moderate, 1 high). No forced downgrade or security-policy bypass was applied. Review and remediate those build-tool dependencies before treating the desktop distribution pipeline as production-ready. Web CI builds the container on GitHub; it does not publish an image or deploy a cluster.
+At implementation time, `npm audit --omit=dev` reported no vulnerabilities, while the desktop build-tool dependency chain reported 8 advisories (7 moderate, 1 high). No forced downgrade or security-policy bypass was applied. Review and remediate those build-tool dependencies before treating the desktop distribution pipeline as production-ready. Web CI builds the container on GitHub and smoke-tests kubectl, read-only-filesystem startup, health checks, and authenticated UI access with ephemeral test credentials; it does not publish an image or deploy a cluster.
 
 ## Packages
 ```sh
